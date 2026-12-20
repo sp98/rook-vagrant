@@ -3,8 +3,6 @@ set -euo pipefail
 
 echo "=== Deploying Prometheus monitoring for Rook-Ceph ==="
 
-export KUBECONFIG=/etc/kubernetes/admin.conf
-
 # Install Helm if not present
 if ! command -v helm &>/dev/null; then
   echo "Installing Helm..."

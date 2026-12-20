@@ -1,6 +1,7 @@
 ---
 # CephCluster with host-based OSDs (raw devices)
-# Devices matching ^vd[b-z] are used — these are the extra virtio disks from Vagrant.
+# useAllDevices picks up every empty disk, i.e. the extra virtio OSD disks;
+# the boot disk is skipped because it is partitioned.
 apiVersion: ceph.rook.io/v1
 kind: CephCluster
 metadata:
@@ -24,6 +25,7 @@ spec:
     enabled: true
     ssl: false
   network:
+    ipFamily: ${CEPH_IP_FAMILY}
     connections:
       encryption:
         enabled: false

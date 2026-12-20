@@ -1,32 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Create the qcow2 OSD disk images (disks/<node>-osd<N>.qcow2) if missing.
 
-: "${NODE_COUNT:=3}"
-: "${DISK_COUNT:=2}"
-: "${DISK_SIZE:=20G}"
-: "${DISK_DIR:=./disks}"
-: "${CLUSTER_NAME:=rook-dev}"
+source "$(dirname "$0")/config.sh"
 
 mkdir -p "$DISK_DIR"
-
-node_name() {
-  local idx=$1
-  if [ "$idx" -eq 0 ]; then
-    echo "${CLUSTER_NAME}-master"
-  else
-    echo "${CLUSTER_NAME}-worker${idx}"
-  fi
-}
-
-for i in $(seq 0 $((NODE_COUNT - 1))); do
-  name=$(node_name "$i")
+for node in $NODES; do
   for d in $(seq 0 $((DISK_COUNT - 1))); do
-    disk_path="${DISK_DIR}/${name}-osd${d}.qcow2"
-    if [ ! -f "$disk_path" ]; then
-      echo "Creating disk: ${disk_path} (${DISK_SIZE})"
-      qemu-img create -f qcow2 "$disk_path" "$DISK_SIZE"
-    else
-      echo "Disk already exists: ${disk_path}"
+    disk="${DISK_DIR}/${node}-osd${d}.qcow2"
+    if [ ! -f "$disk" ]; then
+      echo "Creating disk: ${disk} (${DISK_SIZE})"
+      qemu-img create -q -f qcow2 "$disk" "$DISK_SIZE"
     fi
   done
 done

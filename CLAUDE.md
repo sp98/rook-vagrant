@@ -9,7 +9,7 @@ Vagrant-based Rook-Ceph development environment for macOS Apple Silicon. Provisi
 ## Key Commands
 
 ```bash
-make check              # Verify prerequisites (qemu, socket_vmnet, vagrant-qemu)
+make check              # Verify prerequisites; lists every missing one with its fix
 make up                 # Full cluster: create disks → boot VMs → K8s → Rook-Ceph
 make destroy            # Tear down VMs + delete disk images
 make halt / make resume # Stop/start VMs without destroying
@@ -28,29 +28,35 @@ make objectstore                       # Deploy CephObjectStore (S3)
 
 - **VM provider**: QEMU via `vagrant-qemu` plugin, with HVF acceleration on Apple Silicon
 - **Networking**: `socket_vmnet` provides L2 vmnet networking between VMs. A wrapper script (`scripts/helpers/qemu-vmnet-wrapper.sh`) transparently injects `socket_vmnet_client` into the QEMU invocation. Each VM has two NICs: user-mode (SSH) and vmnet (K8s/Ceph inter-node).
-- **Disks**: OSD disks are qcow2 images in `disks/`, attached via QEMU `-drive`/`-device` args. They appear as `/dev/vdb`, `/dev/vdc`, etc. inside VMs.
-- **Config**: All settings in `config.yaml` (copy from `config.yaml.example`). The Vagrantfile parses it and passes values as env vars to provisioning scripts.
+- **Disks**: OSD disks are qcow2 images in `disks/`, attached via QEMU `-drive`/`-device` args. Inside VMs they are `/dev/disk/by-id/virtio-OSD0`, `-OSD1`, ... (QEMU serials). Do not rely on `/dev/vdX` letters: with the current box the OSD disks are `vda`/`vdb` and the boot disk is `vdc`.
+- **Config**: `config.yaml.example` holds every setting and its default; `config.yaml` is deep-merged on top, so it only needs the keys you change. `scripts/helpers/config.rb` is the single loader: it derives all values (node names/IPs, CIDRs per stack, ...) and is the only place that reads the YAML.
 
 ## Configuration Flow
 
-`config.yaml` → `Vagrantfile` (Ruby YAML parser) → env vars → shell provisioners → `envsubst` on manifest templates.
+`config.yaml.example` + `config.yaml` → `scripts/helpers/config.rb` → env vars, consumed three ways:
+
+- **Vagrant provisioners**: `Settings.node_env(i)` is passed as `env:` to the `scripts/setup/` scripts.
+- **Rook scripts on the master**: `Settings.env` is written to `/root/rook-env.sh` by the `rook-env` provisioner (re-run on every `vagrant up`/`provision`, so config changes reach the VM).
+- **Host helpers**: `source scripts/helpers/config.sh` (which evals `ruby config.rb`) exports the same names plus `NODES`, `DISK_DIR`, `ROOK_SOURCE_DIR`, `CONTAINER_RUNTIME`, and cds to the project root.
+
+To add a setting: add it with its default to `config.yaml.example` and to `Settings.env` in `config.rb`. Never add `ruby -ryaml` one-liners or defaults elsewhere.
 
 Manifest files in `manifests/rook/` use `${VARIABLE}` placeholders substituted at deploy time. Do not use `{{...}}` Helm-style — these are `envsubst` templates.
 
 ## OSD Modes
 
-- **Host-based** (`osd_mode: host`): CephCluster CR uses `deviceFilter: "^vd[b-z]"` to consume raw virtio disks.
-- **PVC-based** (`osd_mode: pvc`): Deploy script creates PersistentVolumes for each block device, CephCluster CR uses `storageClassDeviceSets`. These modes cannot be mixed.
+- **Host-based** (`osd_mode: host`): CephCluster CR uses `useAllDevices: true`, which consumes the empty virtio disks. `osds_per_device` and `encrypted_osds` apply here.
+- **PVC-based** (`osd_mode: pvc`): Deploy script creates a local PersistentVolume per `/dev/disk/by-id/virtio-OSD<N>` on each node, CephCluster CR uses `storageClassDeviceSets`. These modes cannot be mixed.
 
 ## Network Stack
 
-`network.stack` in config.yaml controls IPv4/IPv6/dual-stack. Affects `kubeadm init` CIDRs, CNI IPPool CRDs, netplan static IPs, kubelet `--node-ip`, and sysctl forwarding rules. The provisioning scripts branch on the `$STACK` env var.
+`network.stack` in config.yaml controls IPv4/IPv6/dual-stack. `config.rb` turns it into ready-to-use values so scripts rarely branch on `$STACK`: `POD_NETWORK_CIDR`/`SERVICE_CIDR` (kubeadm), `POD_CIDRS` (one Calico IPPool each), `KUBELET_NODE_IP`, `API_IP`/`API_ENDPOINT` (IPv6 only for single-stack ipv6) and `CEPH_IP_FAMILY` (CephCluster `network.ipFamily`). Nodes always keep their IPv4 vmnet address (`NODE_IP`); `NODE_IP_V6` is added for ipv6/dual. Flannel is ipv4-only here.
 
 ## Provisioning Order
 
-Vagrant provisions VMs sequentially (master first, then workers). Phases 1-4 run as Vagrant provisioners: `00-prerequisites` → `01-containerd` → `02-kubeadm` → (master: `03-master-init`) | (workers: `04-worker-join`). Workers SSH to the master using a cluster key (`tmp/cluster_key`) to get a fresh join token.
+Vagrant provisions VMs sequentially (master first, then workers). Provisioners: `00-prerequisites` → `01-containerd` → `02-kubeadm` → `load-images` (inline: imports `/vagrant/images/*.tar`) → (master: `rook-env`, `03-master-init`) | (workers: `04-worker-join`). The master is initialised with a fixed bootstrap token (`tmp/join-token`, generated by the Vagrantfile) and workers `kubeadm join` with it directly.
 
-After all VMs are up, `make up` runs `06-post-provision.sh` on the master via `vagrant ssh`, which executes: `05-post-cluster` → `10-deploy-operator` → `11-deploy-cluster` → (optional objectstore/monitoring) → `14-wait-healthy`. This two-phase approach ensures workers have joined before Rook-Ceph deployment begins.
+After all VMs are up, `make up` runs `05-post-provision.sh` on the master via `vagrant ssh`, which waits for all nodes to be Ready and then executes: `10-deploy-operator` → `11-deploy-cluster` → (optional objectstore/monitoring) → `14-wait-healthy`. This two-phase approach ensures workers have joined before Rook-Ceph deployment begins.
 
 Each script is idempotent via marker files in `/var/lib/rook-vagrant/`.
 
@@ -58,17 +64,18 @@ Each script is idempotent via marker files in `/var/lib/rook-vagrant/`.
 
 vagrant-qemu doesn't support VirtualBox-style synced folders. Instead:
 - **Manifests/scripts**: rsync synced folder copies the project to `/vagrant` inside each VM at boot.
-- **Join command**: Workers SSH to master via cluster SSH key to generate fresh join tokens.
 - **Kubeconfig**: Extracted from master via `vagrant ssh` (see `make kubeconfig`).
-- **Env vars**: Saved to `/root/rook-env.sh` on master during init, sourced by post-provision scripts.
+- **Env vars**: Written to `/root/rook-env.sh` on master by the `rook-env` provisioner, sourced by post-provision scripts.
+- **Image cache**: `make up` runs `pull-images.sh`, which pulls the Ceph and Calico images once on the host into `images/*.tar`; the `load-images` provisioner imports them on every node at boot (avoids each VM downloading >1 GB per rebuild).
+- **Image tarballs / files to VMs**: streamed over `vagrant ssh <node> -c '... -' < file` (see `load-images.sh`, `build-rook-operator.sh`).
 
 ## File Layout
 
 - `scripts/setup/` — K8s cluster provisioning (runs inside VMs)
 - `scripts/rook/` — Rook-Ceph deployment (runs inside master VM)
-- `scripts/helpers/` — Host-side utilities (run from macOS)
+- `scripts/helpers/` — Host-side utilities (run from macOS); `config.rb`/`config.sh` load the settings
 - `manifests/rook/` — Kubernetes manifests with `envsubst` placeholders
 - `manifests/monitoring/` — Prometheus ServiceMonitor
 - `disks/` — Generated qcow2 OSD images (gitignored)
-- `tmp/` — Join tokens, kubeconfig (gitignored)
+- `tmp/` — kubeadm join token (gitignored)
 - `images/` — Image tarballs for pre-loading (gitignored .tar files)

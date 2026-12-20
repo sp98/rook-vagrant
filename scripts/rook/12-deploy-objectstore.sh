@@ -3,8 +3,6 @@ set -euo pipefail
 
 echo "=== Deploying CephObjectStore ==="
 
-export KUBECONFIG=/etc/kubernetes/admin.conf
-
 kubectl apply -f /vagrant/manifests/rook/objectstore.yaml
 
 echo "Waiting for RGW pod to be ready..."

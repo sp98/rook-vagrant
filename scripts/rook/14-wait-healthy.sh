@@ -3,10 +3,11 @@ set -euo pipefail
 
 echo "=== Waiting for Ceph cluster to become healthy ==="
 
-export KUBECONFIG=/etc/kubernetes/admin.conf
-
-# Wait for OSD pods to be running
+# Wait for OSD pods to be running (osds_per_device only applies in host mode)
 EXPECTED_OSDS=$((NODE_COUNT * DISK_COUNT))
+if [ "${OSD_MODE}" = "host" ]; then
+  EXPECTED_OSDS=$((EXPECTED_OSDS * OSDS_PER_DEVICE))
+fi
 echo "Expecting ${EXPECTED_OSDS} OSD pods..."
 
 RETRIES=120

@@ -23,13 +23,8 @@ apt-get update -qq
 apt-get install -y -qq kubeadm kubelet kubectl
 apt-mark hold kubeadm kubelet kubectl
 
-# Configure kubelet to use the correct node IP
-mkdir -p /etc/default
-echo "KUBELET_EXTRA_ARGS=--node-ip=${NODE_IP}" > /etc/default/kubelet
-
-if [ "${STACK}" = "dual" ] && [ -n "${NODE_IP_V6:-}" ]; then
-  echo "KUBELET_EXTRA_ARGS=--node-ip=${NODE_IP},${NODE_IP_V6}" > /etc/default/kubelet
-fi
+# Pin kubelet to the vmnet address(es); otherwise it picks the user-mode NIC (eth0)
+echo "KUBELET_EXTRA_ARGS=--node-ip=${KUBELET_NODE_IP}" > /etc/default/kubelet
 
 systemctl enable kubelet
 

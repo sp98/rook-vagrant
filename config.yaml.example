@@ -1,6 +1,8 @@
 ---
 # Rook-Ceph Vagrant Cluster Configuration
-# Copy to config.yaml and customize as needed.
+#
+# This file is also the source of defaults: config.yaml is merged on top of it,
+# so config.yaml only needs the keys you want to change (a full copy works too).
 
 cluster:
   name: "rook-dev"
@@ -18,17 +20,15 @@ vm:
   # Total nodes: 1 master + (count - 1) workers. Minimum 3 for Ceph.
   count: 3
   cpus: 2
-  # Memory per node (use G suffix)
+  # Memory per node (G or M suffix)
   memory: "4G"
-  # Boot disk size
-  disk_size: "50G"
 
 network:
   # Static IP base for vmnet interface (master=base, workers=base+1, base+2, ...)
   base_ip: "192.168.105.10"
   # IP stack mode: ipv4 | ipv6 | dual
   stack: "ipv4"
-  # Pod and service CIDRs (used by kubeadm init)
+  # Pod and service CIDRs (used by kubeadm init; the stack picks v4, v6 or both)
   pod_cidr_v4: "10.244.0.0/16"
   pod_cidr_v6: "fd00:10:244::/48"
   service_cidr_v4: "10.96.0.0/12"
@@ -58,20 +58,16 @@ rook:
   # Number of OSDs per device (host mode only; Rook partitions each disk into N OSDs)
   osds_per_device: 1
   # Custom operator build settings
-  # Set custom_build: true and run 'make build-rook-operator' to build from source
+  # custom_build: true makes 'make up' build the operator from rook_source_dir and
+  # deploy it with the CRDs/RBAC from that tree. Rebuild later with
+  # 'make build-rook-operator'.
   custom_build: false
   # Path to local Rook source code
   rook_source_dir: "~/rook"
   # Tag for the custom-built image
   custom_image_tag: "local-build"
-  # Container runtime for building: docker | podman
+  # Container runtime on the host (builds Rook, pre-pulls Calico): docker | podman
   container_runtime: "docker"
-
-images:
-  # Pre-load container image tarballs into cluster nodes
-  preload: false
-  # Directory containing .tar image files
-  tarball_dir: "./images"
 
 monitoring:
   # Deploy kube-prometheus-stack + Rook ServiceMonitors
